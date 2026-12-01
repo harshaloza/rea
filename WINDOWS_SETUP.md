@@ -34,10 +34,10 @@ each project's GitHub release before they are unpacked.
 
 | Purpose                        | Tool                         | Version | Source                         |
 | ------------------------------ | ---------------------------- | ------- | ------------------------------ |
-| Native EXE/DLL decompiling     | Ghidra                       | 12.1.4  | GitHub release, pinned         |
-| Java for Ghidra, JADX, apktool | Temurin JDK                  | 21      | winget                         |
+| Native EXE/DLL decompiling     | Ghidra                       | 12.2    | GitHub release, pinned         |
+| Java for Ghidra, JADX, apktool | Temurin JDK                  | 25      | winget                         |
 | .NET NativeAOT programs        | REA NativeAOT extension      | built   | `third_party/ghidra-nativeaot` |
-| Android APK code               | jadx-headless-mcp            | 0.7.1   | GitHub release, pinned         |
+| Android APK code               | jadx-headless-mcp            | 0.8.0   | GitHub release, pinned         |
 | Android APK resources          | apktool                      | 3.0.3   | GitHub release, pinned         |
 | Android devices and emulators  | adb (platform-tools)         | latest  | winget                         |
 | Disassembly and binary info    | Rizin                        | 0.9.1   | GitHub release, pinned         |

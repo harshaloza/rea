@@ -41,12 +41,12 @@ $DownloadDir = Join-Path $env:TEMP 'rea-windows-tools'
 # SHA-256 values are the digests published on each project's GitHub release.
 $Downloads = @{
   ghidra = @{
-    Url    = 'https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip'
-    Sha256 = 'ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db'
+    Url    = 'https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip'
+    Sha256 = '2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67'
   }
   jadx = @{
-    Url    = 'https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar'
-    Sha256 = '6e5eacf500b64292bfb73c49797c1958f6ee44646e43e868039ae7feb573ff75'
+    Url    = 'https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.8.0/jadx-headless-mcp-0.8.0-all.jar'
+    Sha256 = '4b9a01c23845c123c217840182d2b5f2c26a7ca20dec3d08810b310fc80a2372'
   }
   apktool = @{
     Url    = 'https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar'
@@ -177,14 +177,15 @@ $NodeExe = (Get-Command node).Source
 
 # --- 2. Installed packages ---------------------------------------------------
 Write-Step 'Installing packages with winget'
-Install-WingetPackage 'EclipseAdoptium.Temurin.21.JDK'
+# Ghidra 12.2 declares JDK 25 as its minimum.
+Install-WingetPackage 'EclipseAdoptium.Temurin.25.JDK'
 Install-WingetPackage 'Google.PlatformTools'
 Install-WingetPackage 'BrechtSanders.WinLibs.POSIX.UCRT'
 Install-WingetPackage 'WiresharkFoundation.Wireshark'
 
-$jdk = Get-ChildItem "$env:ProgramFiles\Eclipse Adoptium" -Directory -Filter 'jdk-21*' -ErrorAction SilentlyContinue |
+$jdk = Get-ChildItem "$env:ProgramFiles\Eclipse Adoptium" -Directory -Filter 'jdk-25*' -ErrorAction SilentlyContinue |
   Sort-Object Name -Descending | Select-Object -First 1
-if (-not $jdk) { throw 'JDK 21 was not found under Program Files\Eclipse Adoptium.' }
+if (-not $jdk) { throw 'JDK 25 was not found under Program Files\Eclipse Adoptium.' }
 $JavaHome = $jdk.FullName
 $JavaExe = Join-Path $JavaHome 'bin\java.exe'
 Write-Done "JDK at $JavaHome"
@@ -193,17 +194,17 @@ Write-Done "JDK at $JavaHome"
 Write-Step "Installing portable tools into $ToolsDir"
 New-Item -ItemType Directory -Force $ToolsDir | Out-Null
 
-$GhidraDir = Join-Path $ToolsDir 'ghidra_12.1.4_PUBLIC'
-if (Test-Path (Join-Path $GhidraDir 'support\analyzeHeadless.bat')) { Write-Skip 'Ghidra 12.1.4' } else {
+$GhidraDir = Join-Path $ToolsDir 'ghidra_12.2_PUBLIC'
+if (Test-Path (Join-Path $GhidraDir 'support\analyzeHeadless.bat')) { Write-Skip 'Ghidra 12.2' } else {
   Expand-Archive -Force (Get-VerifiedDownload $Downloads.ghidra) $ToolsDir
-  Write-Done 'Ghidra 12.1.4'
+  Write-Done 'Ghidra 12.2'
 }
 
-$JadxJar = Join-Path $ToolsDir 'jadx\jadx-headless-mcp-0.7.1-all.jar'
-if (Test-Path $JadxJar) { Write-Skip 'JADX headless MCP 0.7.1' } else {
+$JadxJar = Join-Path $ToolsDir 'jadx\jadx-headless-mcp-0.8.0-all.jar'
+if (Test-Path $JadxJar) { Write-Skip 'JADX headless MCP 0.8.0' } else {
   New-Item -ItemType Directory -Force (Split-Path $JadxJar) | Out-Null
   Copy-Item (Get-VerifiedDownload $Downloads.jadx) $JadxJar
-  Write-Done 'JADX headless MCP 0.7.1'
+  Write-Done 'JADX headless MCP 0.8.0'
 }
 
 $ApktoolDir = Join-Path $ToolsDir 'apktool'

@@ -18,7 +18,10 @@ import type {
 } from "../../../src/ports/AnalysisProvider.js";
 import { AnalysisCapabilityUnavailableError } from "../../../src/domain/analysisErrorCore.js";
 import { err, ok as resultOk } from "../../../src/domain/result.js";
-import { observed as ok } from "../../fixtures/analysisExecution.js";
+import {
+  noProviderEffects,
+  observed as ok,
+} from "../../fixtures/analysisExecution.js";
 import { createServer } from "../../../src/server/createServer.js";
 import { createEvidence, parseEvidence } from "../../../src/domain/evidence.js";
 import {
@@ -54,15 +57,7 @@ const providerWithCapabilities = (
       reason: null,
       pagination: "none",
       exhaustive: true,
-      effects: {
-        mutatesArtifact: false,
-        launchesProcess: false,
-        mayShowUi: false,
-        mayAccessNetwork: false,
-        mayWriteFilesystem: false,
-        changesPermissions: false,
-        requiresRoot: false,
-      },
+      effects: noProviderEffects(),
       limits: {
         maxResults: null,
         maxPayloadBytes: null,
@@ -654,6 +649,12 @@ it("returns exact committed unknown receipts when creation and update replies ov
     expect(parseMcpToolError(response)).toMatchObject({
       error: {
         code: "resource_constraint",
+        // The mutation committed, so the caller must not send it again.
+        remediation: {
+          action: expect.stringContaining(
+            "Do not repeat the completed call; its change was committed.",
+          ),
+        },
         details: {
           reported_limits: {
             committed_unknown: {
@@ -818,9 +819,13 @@ it("preserves graph constraint facts and rejects atomically until input is corre
   const conflict = parseMcpToolError(
     await client.callTool({ name: "update_unknown", arguments: update }),
   ).error;
+  // The stale revision cannot succeed unchanged; the conflict names the
+  // stored revision to retry with.
   expect(conflict).toMatchObject({
     code: "revision_conflict",
-    retryable: true,
+    retryable: false,
+    details: { reason: "revision-conflict", current_revision: 2 },
+    remediation: { action: expect.stringContaining("expected_revision 2") },
   });
 });
 

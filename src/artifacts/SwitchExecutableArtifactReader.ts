@@ -29,6 +29,7 @@ import {
   type NsoHeader,
   type NsoSegment,
 } from "../domain/switchExecutable.js";
+import { unaccountedBytes } from "../domain/unaccountedBytes.js";
 import type { StableRegularFileDescriptor } from "../filesystem/RegularFile.js";
 import {
   ArtifactEntryContentUnavailable,
@@ -37,6 +38,7 @@ import {
   artifactReadCancelledBy,
   artifactReaderLimitFailure,
   malformedArtifactFor,
+  truncatedArtifactFor,
 } from "../resources/index.js";
 import {
   createExactArtifactRead,
@@ -98,6 +100,27 @@ export class SwitchExecutableArtifactReader extends PositionalArtifactReader<
     super(path, label, admitted, `Switch ${label} executable`);
     this.format = format;
     this.#expandedBytes = expandedBytes;
+  }
+
+  #recordTruncatedEntry(
+    adapterKey: string,
+    detail: string,
+    fileSize: number,
+    site: {
+      readonly offset: number;
+      readonly field: SwitchExecutableEntryMetadata["role"];
+      readonly requiredBytes: number;
+    },
+  ): void {
+    const format = this.format;
+    const extent = {
+      ...site,
+      availableBytes: Math.max(0, fileSize - site.offset),
+    };
+    const truncated = truncatedArtifactFor(format, format.toUpperCase());
+    this.#refusals.set(adapterKey, () =>
+      unavailable(detail, truncated(detail, extent)),
+    );
   }
 
   protected override contentRefusal(
@@ -222,9 +245,11 @@ export class SwitchExecutableArtifactReader extends PositionalArtifactReader<
       if (segment.truncated) {
         const detail = `${segment.name} segment is truncated: it declares ${String(segment.fileSize)} stored bytes at offset ${String(segment.fileOffset)} but the file has ${String(fileSize)} bytes`;
         entryLimitations.push(detail);
-        this.#refusals.set(adapterKey, () =>
-          unavailable(detail, malformedArtifactFor("nso", "NSO")(detail)),
-        );
+        this.#recordTruncatedEntry(adapterKey, detail, fileSize, {
+          offset: segment.fileOffset,
+          field: segment.name,
+          requiredBytes: segment.fileSize,
+        });
       } else {
         const loaded = await this.#loadNsoSegment(segment, read, signal);
         if (loaded.ok) {
@@ -286,6 +311,21 @@ export class SwitchExecutableArtifactReader extends PositionalArtifactReader<
         .filter((segment) => segment.fileSize > 0)
         .map((segment) => segment.fileOffset + segment.fileSize),
     );
+    const interior = unaccountedBytes(
+      NSO_HEADER_SIZE,
+      Math.min(imageEnd, fileSize),
+      [
+        header.moduleName,
+        ...header.segments.map((segment) => ({
+          offset: segment.fileOffset,
+          size: segment.fileSize,
+        })),
+      ],
+    );
+    if (interior.firstOffset !== null)
+      limitations.push(
+        `NSO has ${String(interior.bytes)} byte(s) in ${String(interior.ranges)} range(s) between the header, the module name and the stored segments, the first at offset ${String(interior.firstOffset)}; they were not explained or exposed as entries.`,
+      );
     if (fileSize > imageEnd)
       limitations.push(
         `${String(fileSize - imageEnd)} byte(s) starting at offset ${String(imageEnd)} after the NSO stored segments were not explained or exposed as entries.`,
@@ -392,9 +432,11 @@ export class SwitchExecutableArtifactReader extends PositionalArtifactReader<
         const detail = `${role} ${memoryOffset === null ? "asset" : "segment"} is truncated: it declares ${String(size)} bytes at offset ${String(fileOffset)} but the file has ${String(fileSize)} bytes`;
         entryLimitations.push(detail);
         limitations.push(detail);
-        this.#refusals.set(adapterKey, () =>
-          unavailable(detail, malformedArtifactFor("nro", "NRO")(detail)),
-        );
+        this.#recordTruncatedEntry(adapterKey, detail, fileSize, {
+          offset: fileOffset,
+          field: role,
+          requiredBytes: size,
+        });
       }
       entries.push({
         path,
@@ -430,6 +472,18 @@ export class SwitchExecutableArtifactReader extends PositionalArtifactReader<
         segment.size,
         segment.truncated,
         segment.fileOffset,
+      );
+    const interior = unaccountedBytes(
+      NRO_HEADER_SIZE,
+      Math.min(header.size, fileSize),
+      header.segments.map((segment) => ({
+        offset: segment.fileOffset,
+        size: segment.size,
+      })),
+    );
+    if (interior.firstOffset !== null)
+      limitations.push(
+        `NRO has ${String(interior.bytes)} byte(s) in ${String(interior.ranges)} range(s) inside its declared image that no segment covers, the first at offset ${String(interior.firstOffset)}; they are not interpreted.`,
       );
     let assets: NroAssetSection | undefined;
     const trailing = fileSize - header.size;
@@ -471,9 +525,23 @@ export class SwitchExecutableArtifactReader extends PositionalArtifactReader<
         null,
       );
     if (assets !== undefined) {
-      let assetEnd = assets.offset + NRO_ASSET_HEADER_SIZE;
+      const assetStart = assets.offset + NRO_ASSET_HEADER_SIZE;
+      let assetEnd = assetStart;
       for (const asset of assets.assets)
         assetEnd = Math.max(assetEnd, asset.fileOffset + asset.size);
+      const examinedEnd = Math.min(assetEnd, fileSize);
+      const gaps = unaccountedBytes(
+        assetStart,
+        examinedEnd,
+        assets.assets.map((asset) => ({
+          offset: asset.fileOffset,
+          size: asset.size,
+        })),
+      );
+      if (gaps.firstOffset !== null)
+        limitations.push(
+          `NRO has ${String(gaps.bytes)} byte(s) in ${String(gaps.ranges)} range(s) between the ASET header and its declared asset ranges, the first at offset ${String(gaps.firstOffset)}; they are not interpreted.`,
+        );
       if (assetEnd < fileSize)
         limitations.push(
           `NRO has ${String(fileSize - assetEnd)} byte(s) at offset ${String(assetEnd)} after the ASET header and declared asset ranges; they are not interpreted.`,

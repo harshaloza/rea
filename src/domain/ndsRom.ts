@@ -18,6 +18,19 @@ const LOGO_CRC_OFFSET = 0x15c;
 export const NDS_RECOGNITION_BYTES = HEADER_CRC_OFFSET + 2;
 export const NDS_LOGO_CRC = 0xcf56;
 const NDS_CAPACITY_UNIT = 128 * 1024;
+export const NDS_BANNER_MAX_BYTES = 0x23c0;
+const BANNER_SIZES: Readonly<Record<number, number>> = {
+  1: 0x840,
+  2: 0x940,
+  3: 0xa40,
+  0x103: NDS_BANNER_MAX_BYTES,
+};
+const BANNER_CRC_RANGES = [
+  { field: 2, start: 0x20, end: 0x840 },
+  { field: 4, start: 0x20, end: 0x940 },
+  { field: 6, start: 0x20, end: 0xa40 },
+  { field: 8, start: 0x1240, end: NDS_BANNER_MAX_BYTES },
+] as const;
 
 const FIRST_DIRECTORY_ID = 0xf000;
 export const NDS_MAX_FILES = FIRST_DIRECTORY_ID;
@@ -52,6 +65,11 @@ export const ndsCrc16 = (bytes: Uint8Array): number => {
   }
   return crc;
 };
+
+const DSI_BINARIES = [
+  ["ARM9i", 0x1c0],
+  ["ARM7i", 0x1d0],
+] as const;
 
 const UNIT_CODES = { 0: "nds", 2: "nds-dsi", 3: "dsi" } as const;
 
@@ -117,7 +135,14 @@ export type NdsOverlay = z.infer<typeof overlaySchema>;
 
 export const ndsEntryMetadataSchema = z.strictObject({
   kind: z.literal("nds-entry"),
-  role: z.enum(["arm9", "arm7", "arm9-overlay", "arm7-overlay", "file"]),
+  role: z.enum([
+    "arm9",
+    "arm7",
+    "banner",
+    "arm9-overlay",
+    "arm7-overlay",
+    "file",
+  ]),
   file_id: uint16.nullable(),
   ram_address: uint32.nullable(),
   entry_address: uint32.nullable(),
@@ -190,16 +215,16 @@ const tableAt = (header: Uint8Array, at: number) => ({
 });
 
 export const parseNdsHeader = (header: Uint8Array): NdsHeader => {
-  if (header.length < NDS_RECOGNITION_BYTES)
+  if (header.length < NDS_HEADER_BYTES)
     throw truncatedInput(
       NDS_FORMAT,
-      `DS cartridge header needs ${String(NDS_RECOGNITION_BYTES)} bytes; the file has ${String(header.length)}`,
+      `DS cartridge header needs ${String(NDS_HEADER_BYTES)} bytes; the file has ${String(header.length)}`,
       {
         offset: 0,
         field: "header",
         extent: {
           availableBytes: header.length,
-          requiredBytes: NDS_RECOGNITION_BYTES,
+          requiredBytes: NDS_HEADER_BYTES,
         },
       },
     );
@@ -230,6 +255,15 @@ export const parseNdsHeader = (header: Uint8Array): NdsHeader => {
     limitations.push(
       `DS header CRC does not match: declared ${hex16(headerCrc.declared)}, computed ${hex16(headerCrc.computed)}; header fields may be corrupt.`,
     );
+  if (unit !== "nds")
+    for (const [name, at] of DSI_BINARIES) {
+      const romOffset = readUint32At(header, at, true);
+      const size = readUint32At(header, at + 12, true);
+      if (size > 0)
+        limitations.push(
+          `DS header declares a DSi ${name} binary at ${String(romOffset)} (${String(size)} bytes); it is not listed.`,
+        );
+    }
   const title = ascii(header, "title", 0x00, 12, limitations);
   const gameCode = ascii(header, "game_code", 0x0c, 4, limitations);
   const makerCode = ascii(header, "maker_code", 0x10, 2, limitations);
@@ -264,6 +298,7 @@ export interface NdsTables {
   readonly fat: Uint8Array | undefined;
   readonly arm9Overlays: Uint8Array | undefined;
   readonly arm7Overlays: Uint8Array | undefined;
+  readonly banner?: Uint8Array | undefined;
 }
 
 export const ndsTableReadRange = (
@@ -398,6 +433,60 @@ export const parseNdsLayout = (
         overlay: null,
       },
     });
+  }
+
+  if (metadata.banner_offset !== 0) {
+    const at = metadata.banner_offset;
+    const banner = tables.banner;
+    if (at >= fileSize)
+      limitations.push(
+        `DS banner at ${String(at)} starts past the ${String(fileSize)}-byte file; it is not listed.`,
+      );
+    else if (banner === undefined || banner.length < 2)
+      limitations.push(
+        `DS banner at ${String(at)} was not read in full; it is not listed.`,
+      );
+    else {
+      const version = readUint16At(banner, 0, true);
+      const size = BANNER_SIZES[version];
+      if (size === undefined)
+        limitations.push(
+          `DS banner at ${String(at)} has version ${hex16(version)}, which is not 1, 2, 3 or 0x0103; its size is unknown and it is not listed.`,
+        );
+      else if (at + size > fileSize)
+        limitations.push(
+          `DS banner at ${String(at)} (${String(size)} bytes) ends past the ${String(fileSize)}-byte file; it is not listed.`,
+        );
+      else if (banner.length < size)
+        limitations.push(
+          `DS banner at ${String(at)} (${String(size)} bytes) was not read in full; it is not listed.`,
+        );
+      else {
+        for (const crc of BANNER_CRC_RANGES) {
+          if (crc.end > size) continue;
+          const declared = readUint16At(banner, crc.field, true);
+          const computed = ndsCrc16(banner.subarray(crc.start, crc.end));
+          if (declared !== computed)
+            limitations.push(
+              `DS banner CRC at banner offset ${hex16(crc.field)} does not match: declared ${hex16(declared)}, computed ${hex16(computed)}.`,
+            );
+        }
+        chargePath("banner.bin".length);
+        regions.push({
+          path: "banner.bin",
+          offset: at,
+          length: size,
+          metadata: {
+            kind: "nds-entry",
+            role: "banner",
+            file_id: null,
+            ram_address: null,
+            entry_address: null,
+            overlay: null,
+          },
+        });
+      }
+    }
   }
 
   const fat: (FatRange | undefined)[] = [];

@@ -219,3 +219,94 @@ it("extracts both load hunks across a file-level debug block", async () => {
     await resourceScope.close();
   }
 });
+
+it("reports a load header cut after its magic as a truncated Amiga Hunk", async () => {
+  const bytes = Buffer.from([0x00, 0x00, 0x03, 0xf3]);
+  const path = await createTestTempFile(
+    "rea-amiga-hunk-short-",
+    "program.hunk",
+    bytes,
+  );
+  const snapshot = await scanCanonicalArtifactInventory(path);
+  expect(snapshot.manifest.root_format).toBe("amiga-hunk");
+  expect(snapshot.coverage.status).toBe("unknown");
+  expect(
+    snapshot.occurrences.find((row) => row.logical_path === "."),
+  ).toMatchObject({
+    format_metadata: {
+      kind: "amiga-hunk",
+      file_kind: "load",
+      limitations: [{ kind: "truncated" }],
+    },
+  });
+});
+
+it.each([
+  { kind: "drel32" as const, marker: Buffer.from([0x00, 0x00, 0x03, 0xf7]) },
+  {
+    kind: "reloc32short" as const,
+    marker: Buffer.from([0x00, 0x00, 0x03, 0xfc]),
+  },
+])(
+  "reports nonzero $kind relocation alignment padding as unknown coverage while keeping zero padding complete",
+  async ({ kind, marker }) => {
+    const clean = amigaLoadFile({
+      hunks: [
+        { type: "code", bytes: CODE },
+        {
+          type: "data",
+          bytes: DATA,
+          relocs: [{ kind, target: 0, offsets: [0, 4] }],
+        },
+      ],
+    });
+    const cleanPath = await createTestTempFile(
+      `rea-amiga-${kind}-clean-`,
+      "program.hunk",
+      clean,
+    );
+    const cleanSnapshot = await scanCanonicalArtifactInventory(cleanPath);
+    expect(cleanSnapshot.coverage).toEqual({
+      scope: "container-entries",
+      status: "complete",
+    });
+    const baselineLimitation =
+      "Amiga Hunk inventory lists hunks, memory flags, relocation counts, symbol names and debug presence, and serves each stored code and data hunk at its file range. Relocations are not applied, the executable is not run, and the container does not name a CPU.";
+    expect(cleanSnapshot.limitations).toEqual([baselineLimitation]);
+
+    const dirty = Buffer.from(clean);
+    const padOffset = dirty.indexOf(marker) + 14;
+    dirty[padOffset + 1] = 0xad;
+    const parsed = parseAmigaHunk(dirty);
+    expect(parsed.hunks[1]?.relocations).toEqual([
+      { kind, targetHunk: 0, count: 2 },
+    ]);
+    expect(parsed.limitations).toEqual([
+      {
+        kind: "padding",
+        offset: padOffset + 1,
+        detail: `Nonzero Amiga Hunk relocation alignment padding (2 byte(s), first nonzero byte at offset ${String(padOffset + 1)}) is not exposed as an entry.`,
+      },
+    ]);
+
+    const dirtyPath = await createTestTempFile(
+      `rea-amiga-${kind}-dirty-`,
+      "program.hunk",
+      dirty,
+    );
+    const dirtySnapshot = await scanCanonicalArtifactInventory(dirtyPath);
+    expect(dirtySnapshot.coverage).toEqual({
+      scope: "container-entries",
+      status: "unknown",
+    });
+    expect(dirtySnapshot.limitations).toEqual([
+      baselineLimitation,
+      parsed.limitations[0]!.detail,
+    ]);
+    expect(dirtySnapshot.occurrences.map((row) => row.logical_path)).toEqual([
+      ".",
+      "hunk-0-code.bin",
+      "hunk-1-data.bin",
+    ]);
+  },
+);

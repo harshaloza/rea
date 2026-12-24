@@ -8,9 +8,11 @@ import {
   type GodotReaderLimits,
 } from "../domain/artifactReaderLimits.js";
 import {
+  GODOT_PCK_FIXED_HEADER_BYTES,
+  GODOT_PCK_HEADER_PREFIX_BYTES,
   godotPckDataStartsAfterHeader,
   godotPckHeaderEnd,
-  readGodotPckHeaderFacts,
+  observeGodotPckHeader,
 } from "../domain/godotPckFormat.js";
 import { artifactExpansionBudgetBytes } from "../domain/artifactExpansionBudget.js";
 import type { FileHandle } from "node:fs/promises";
@@ -38,6 +40,7 @@ import {
   type PositionalArtifactEntry,
 } from "./PositionalArtifactReader.js";
 import { decodeStrictUtf8 } from "../domain/strictUtf8.js";
+import { admitArtifactExpansion } from "./artifactExpansionAdmission.js";
 import { splitArtifactReaderAdmission } from "./ArtifactReaderAdmission.js";
 
 const PACK_DIR_ENCRYPTED = 1;
@@ -45,6 +48,9 @@ const PACK_REL_FILEBASE = 2;
 const PACK_SPARSE_BUNDLE = 4;
 const PACK_FILE_ENCRYPTED = 1;
 const PACK_FILE_REMOVAL = 2;
+const PACK_FILE_DELTA = 4;
+const KNOWN_FILE_FLAGS =
+  PACK_FILE_ENCRYPTED | PACK_FILE_REMOVAL | PACK_FILE_DELTA;
 const DIRECTORY_CHUNK_BYTES = 64 * 1024;
 export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMetadata> {
   override readonly format = "godot-pck" as const;
@@ -98,11 +104,6 @@ export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMet
     const entries: PositionalArtifactEntry[] = [];
     let retainedBytes = 0;
     let removalRecords = 0;
-    let declaredPlaintextBytes = 0n;
-    const expansionBudget = BigInt(
-      this.expandedBytes ??
-        artifactExpansionBudgetBytes(header.pack_end - header.pack_start),
-    );
     for (let index = 0; index < header.declared_file_count; index++) {
       if (index % 256 === 0) await setImmediate();
       assertArtifactReadActive(signal);
@@ -116,17 +117,6 @@ export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMet
         removalRecords++;
         continue;
       }
-      if (!metadata.encrypted) {
-        declaredPlaintextBytes += BigInt(metadata.declaredSize);
-        if (declaredPlaintextBytes > expansionBudget)
-          throw artifactReaderLimitFailure(
-            "artifact_limits.expanded_bytes",
-            Number(expansionBudget),
-            "bytes",
-            declaredPlaintextBytes,
-            "memory",
-          );
-      }
       retainedBytes += jsonValueByteLength(
         metadata,
         this.limits.directory_bytes - retainedBytes,
@@ -136,6 +126,7 @@ export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMet
       entries.push(metadata);
     }
     const directoryEnd = cursor.offset;
+    let declaredPlaintextBytes = 0n;
     for (const entry of entries) {
       if (
         entry.declaredSize > 0 &&
@@ -145,7 +136,14 @@ export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMet
         throw formatFailure(
           `member overlaps the directory: ${entry.sourcePath}`,
         );
+      if (!entry.encrypted)
+        declaredPlaintextBytes += BigInt(entry.declaredSize);
     }
+    admitArtifactExpansion(
+      declaredPlaintextBytes,
+      this.expandedBytes ??
+        artifactExpansionBudgetBytes(header.pack_end - header.pack_start),
+    );
     const coverageLimitations = [
       ...(removalRecords === 0
         ? []
@@ -156,11 +154,11 @@ export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMet
         header,
         directoryEnd,
         entries,
-        (length) =>
+        (offset, length) =>
           readArtifactFileBytes(
             "godot-pck",
             handle,
-            directoryEnd,
+            offset,
             length,
             header.pack_end,
             signal,
@@ -168,11 +166,23 @@ export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMet
       )),
     ];
     await this.verifyCarrier(signal);
+    const deltaMembers = entries.filter(
+      ({ formatMetadata }) =>
+        formatMetadata?.kind === "godot-pck-entry" &&
+        (formatMetadata.flags & PACK_FILE_DELTA) !== 0,
+    ).length;
     return {
       entries,
       coverage: {
         status: coverageLimitations.length === 0 ? "complete" : "unknown",
-        limitations: coverageLimitations,
+        limitations: [
+          ...coverageLimitations,
+          ...(deltaMembers === 0
+            ? []
+            : [
+                `${String(deltaMembers)} Godot PCK member(s) store delta patches, not finished files.`,
+              ]),
+        ],
       },
     };
   }
@@ -191,7 +201,7 @@ export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMet
     const size = await cursor.uint64();
     const md5 = (await cursor.bytes(16)).toString("hex");
     const flags = header.format_version === 1 ? 0 : await cursor.uint32();
-    if ((flags & ~(PACK_FILE_ENCRYPTED | PACK_FILE_REMOVAL)) !== 0)
+    if ((flags & ~KNOWN_FILE_FLAGS) !== 0)
       throw new ArtifactReaderFailure(
         "unavailable",
         `Godot unknown member flags are unsupported: 0x${flags.toString(16)}`,
@@ -222,6 +232,7 @@ export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMet
       throw formatFailure(`member overlaps the pack header: ${sourcePath}`);
     if (size > BigInt(header.pack_end - start))
       throw formatFailure(`member exceeds the pack: ${sourcePath}`);
+    const zeroMd5 = /^0{32}$/u.test(md5);
     return {
       path,
       sourcePath,
@@ -231,13 +242,20 @@ export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMet
       executable: false,
       encrypted: (flags & PACK_FILE_ENCRYPTED) !== 0,
       byteOffset: start,
-      declaredIntegrity: /^0{32}$/u.test(md5)
+      declaredIntegrity: zeroMd5
         ? null
         : { algorithm: "md5" as const, digest: md5 },
       unpacked: false,
-      limitations: /^0{32}$/u.test(md5)
-        ? ["Godot PCK declares an all-zero MD5; source integrity is unknown."]
-        : [],
+      limitations: [
+        ...(zeroMd5
+          ? ["Godot PCK declares an all-zero MD5; source integrity is unknown."]
+          : []),
+        ...((flags & PACK_FILE_DELTA) === 0
+          ? []
+          : [
+              "Godot PCK stores a delta patch for this path, not the finished file. Applying it needs the previous version, from the base pack and any earlier patches.",
+            ]),
+      ],
       adapterKey: `godot-pck-entry:${String(index)}`,
       formatMetadata: {
         kind: "godot-pck-entry" as const,
@@ -245,9 +263,7 @@ export class GodotPckArtifactReader extends PositionalArtifactReader<GodotPckMet
         source_path: sourcePath,
         declared_offset: Number(offset),
         flags,
-        md5_status: /^0{32}$/u.test(md5)
-          ? ("all-zero" as const)
-          : ("declared" as const),
+        md5_status: zeroMd5 ? ("all-zero" as const) : ("declared" as const),
       },
     } satisfies PositionalArtifactEntry;
   }
@@ -268,22 +284,41 @@ const readGodotPckHeader = async (
   if (location === undefined)
     throw formatFailure("no standalone header or executable trailer");
   const { start, end, embedded } = location;
-  const fixed = await readArtifactFileBytes(
+  const prefixBytes = Math.min(end - start, GODOT_PCK_HEADER_PREFIX_BYTES);
+  const prefix = await readArtifactFileBytes(
     "godot-pck",
     handle,
     start,
-    40,
+    prefixBytes,
     end,
     signal,
   );
-  const fixedReader = new BinaryReader(fixed, true, "godot-pck");
-  const header = readGodotPckHeaderFacts(fixed);
-  const version = header.formatVersion;
-  if (![1, 2, 3, 4].includes(version))
+  const observed = observeGodotPckHeader(prefix);
+  if (observed === undefined)
+    throw formatFailure("no standalone header or executable trailer");
+  if (observed.state === "truncated")
+    throw truncatedArtifact(
+      "godot-pck",
+      `Godot PCK header needs ${String(observed.requiredBytes)} bytes; the file holds ${String(observed.availableBytes)}`,
+      {
+        offset: start,
+        field: "header",
+        availableBytes: observed.availableBytes,
+        requiredBytes: observed.requiredBytes,
+      },
+    );
+  if (observed.state === "unsupported-version")
     throw new ArtifactReaderFailure(
       "unavailable",
-      `Godot PCK format ${String(version)} is unsupported; plain formats 1, 2, 3 and 4 are supported`,
+      `Godot PCK format ${String(observed.formatVersion)} is unsupported; plain formats 1, 2, 3 and 4 are supported`,
     );
+  const fixedReader = new BinaryReader(
+    prefix.subarray(0, GODOT_PCK_FIXED_HEADER_BYTES),
+    true,
+    "godot-pck",
+  );
+  const header = observed.facts;
+  const version = header.formatVersion;
   const flags = version === 1 ? 0 : fixedReader.u32(20);
   if (
     (flags & ~(PACK_DIR_ENCRYPTED | PACK_REL_FILEBASE | PACK_SPARSE_BUNDLE)) !==
@@ -293,6 +328,32 @@ const readGodotPckHeader = async (
       "unavailable",
       `Godot PCK declares unknown pack flags 0x${flags.toString(16)}`,
     );
+  const directoryOffset = version >= 3 ? fixedReader.word(32, 64) : undefined;
+  if (directoryOffset !== undefined && directoryOffset > BigInt(end - start)) {
+    const availableBytes = end - start;
+    const requiredBytes = Number(directoryOffset);
+    if (!Number.isSafeInteger(requiredBytes))
+      throw formatFailure(
+        `directory offset ${String(directoryOffset)} exceeds the supported byte range`,
+        { offset: start, field: "directory" },
+      );
+    throw truncatedArtifact(
+      "godot-pck",
+      `Godot PCK is truncated: directory offset ${String(directoryOffset)} is past the ${String(availableBytes)}-byte pack`,
+      {
+        offset: start,
+        field: "directory",
+        availableBytes,
+        requiredBytes,
+      },
+    );
+  }
+  const directory =
+    directoryOffset === undefined
+      ? godotPckHeaderEnd(start, version)
+      : toSafeOffset(directoryOffset, start, end, "directory");
+  if (!godotPckDataStartsAfterHeader(start, version, directory))
+    throw formatFailure("directory overlaps the pack header");
   const fileBase =
     version === 1
       ? 0
@@ -302,12 +363,6 @@ const readGodotPckHeader = async (
           end,
           "file base",
         );
-  const directory =
-    version >= 3
-      ? toSafeOffset(fixedReader.word(32, 64), start, end, "directory")
-      : godotPckHeaderEnd(start, version);
-  if (!godotPckDataStartsAfterHeader(start, version, directory))
-    throw formatFailure("directory overlaps the pack header");
   const count = new BinaryReader(
     await readArtifactFileBytes("godot-pck", handle, directory, 4, end, signal),
     true,

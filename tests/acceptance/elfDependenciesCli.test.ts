@@ -8,6 +8,7 @@ import { elfDependencyFixture } from "../../src/native/elf/ElfDependencies.fixtu
 import { createTestTempDirectory } from "../fixtures/temporaryDirectory.js";
 import { withElfExtendedNumbering } from "../fixtures/elfExtendedNumbering.js";
 import { cliTest } from "../support/cli/cliFixture.js";
+// distinct-adapter: CLI checks relative ELF dependency inventory, DT_SONAME truncation diagnostics and caller-selected dependency budgets. MCP checks 32-bit big-endian images, stripped images from program headers, dependency-count budget naming and retained ELF dependency pages.
 
 const dependenciesContract = contractNamed(
   BINARY_DIAGNOSTICS_TOOL_CONTRACTS,
@@ -103,30 +104,6 @@ cliTest(
       message:
         "DT_SONAME string has no terminator within the 65536-byte string scan limit in the dynamic string table",
     });
-  },
-);
-
-cliTest(
-  "resolves a relative ELF path against the working directory",
-  async ({ cli }) => {
-    const root = await createTestTempDirectory("rea-elf-dependencies-cli-rel-");
-    await writeFile(
-      join(root, "program"),
-      elfDependencyFixture({ omitDynamic: true, interpreter: null }),
-    );
-    const result = await cli.run({
-      arguments: ["inspect-elf-dependencies", "program", "--json"],
-      cwd: root,
-    });
-    expect(result.exitCode, result.stderr).toBe(0);
-    const evidence = dependenciesContract.outputSchema.parse(result.json);
-    expect(evidence.normalized_result).toMatchObject({
-      dynamic: { status: "absent" },
-      needed: [],
-      coverage: { status: "complete" },
-    });
-    expect(evidence.subject?.local_path).toBe(join(root, "program"));
-    expect(evidence.caller_input_path).toBe("program");
   },
 );
 

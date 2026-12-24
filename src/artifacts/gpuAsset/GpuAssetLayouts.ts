@@ -99,7 +99,7 @@ const DDS_STORAGE_UNITS = new Map<number | string, DdsStorageUnit>([
   ...storageUnits(dxgiRange(5, 8), 1, 1, 12),
   ...storageUnits(dxgiRange(9, 22), 1, 1, 8),
   ...storageUnits([...dxgiRange(23, 47), 67, ...dxgiRange(87, 93)], 1, 1, 4),
-  ...storageUnits([...dxgiRange(48, 59), 85, 86, 115], 1, 1, 2),
+  ...storageUnits([...dxgiRange(48, 59), 85, 86, 115, 191], 1, 1, 2),
   ...storageUnits(dxgiRange(60, 65), 1, 1, 1),
   [66, { width: 8, height: 1, bytes: 1 }],
   ...storageUnits([68, 69, "RGBG", "GRGB"], 2, 1, 4),
@@ -629,13 +629,46 @@ const KTX2_LEVEL_ALIGNMENTS: readonly (readonly [number, number])[] = [
   [184, 16],
 ];
 
+const KTX2_EXTENSION_LEVEL_ALIGNMENTS: readonly (readonly [
+  first: number,
+  last: number,
+  alignment: number,
+])[] = [
+  [1000054000, 1000054007, 8],
+  [1000066000, 1000066013, 16],
+  [1000156000, 1000156001, 4],
+  [1000156007, 1000156008, 4],
+  [1000156009, 1000156011, 8],
+  [1000156017, 1000156018, 4],
+  [1000156019, 1000156021, 8],
+  [1000156027, 1000156028, 8],
+  [1000288000, 1000288029, 16],
+  [1000340000, 1000340001, 4],
+  [1000460000, 1000460003, 4],
+  [1000464000, 1000464000, 4],
+  [1000470000, 1000470001, 4],
+  [1000609000, 1000609001, 4],
+  [1000609002, 1000609002, 8],
+  [1000609003, 1000609004, 4],
+  [1000609005, 1000609005, 8],
+  [1000609006, 1000609007, 4],
+  [1000609008, 1000609008, 8],
+  [1000609009, 1000609010, 4],
+  [1000609011, 1000609011, 8],
+];
+
 const ktx2LevelAlignment = async (
   vkFormat: number,
   dfd: { readonly offset: number; readonly length: number },
   read: AssetRead,
 ): Promise<number | undefined> => {
   if (vkFormat !== 0)
-    return KTX2_LEVEL_ALIGNMENTS.find(([highest]) => vkFormat <= highest)?.[1];
+    return (
+      KTX2_LEVEL_ALIGNMENTS.find(([highest]) => vkFormat <= highest)?.[1] ??
+      KTX2_EXTENSION_LEVEL_ALIGNMENTS.find(
+        ([first, last]) => vkFormat >= first && vkFormat <= last,
+      )?.[2]
+    );
   const sizeWordBytes = 4;
   const basicHeaderBytes = 24;
   const prefixBytes = sizeWordBytes + basicHeaderBytes;

@@ -4,7 +4,6 @@ import { importVerifierSource } from "./lib/verifier-source-loader.mjs";
 import { access, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { PRODUCT_IDENTITY } from "../dist/identity.js";
-import { DEFAULT_CATALOG_IDENTITY } from "../dist/contracts/catalog/catalogIdentity.js";
 
 import { extractPackageFiles } from "./lib/verify-package-listing.mjs";
 import { runSettledConcurrent } from "./lib/verify-package-core.mjs";
@@ -94,6 +93,7 @@ export async function verifyPackagePack({
   root,
   workspace,
   commands,
+  catalog,
   extractPlugin = false,
 }) {
   const packDirectory = join(workspace, "pack");
@@ -204,6 +204,8 @@ export async function verifyPackagePack({
     throw new Error("package did not expose both rea command entry points");
   if (!packedFileSet.has("package/scripts/lib/cli-compiled-runtime.mjs"))
     throw new Error("package omitted the compiled CLI runtime check");
+  if (!packedFileSet.has("package/scripts/lib/cli-dispatch.mjs"))
+    throw new Error("package omitted the CLI dispatcher");
   if (!packedFileSet.has("package/scripts/lib/cli-process-environment.mjs"))
     throw new Error("package omitted the CLI process environment owner");
   if (!packedFileSet.has("package/scripts/lib/runtime-admission.mjs"))
@@ -221,11 +223,14 @@ export async function verifyPackagePack({
   const skill = await readPackedText(
     "package/skills/reverse-engineer-anything/SKILL.md",
   );
+  const identity =
+    catalog ??
+    (await import("../dist/contracts/catalog/catalogIdentity.js"))
+      .DEFAULT_CATALOG_IDENTITY;
   const skillMetadata = parseSkillManifestMetadata(skill);
   if (
     !skillMetadata.ok ||
-    skillMetadata.value.toolCount !==
-      DEFAULT_CATALOG_IDENTITY.counts.mcp_tools ||
+    skillMetadata.value.toolCount !== identity.counts.mcp_tools ||
     skillMetadata.value.hasCatalogDigest
   )
     throw new Error(

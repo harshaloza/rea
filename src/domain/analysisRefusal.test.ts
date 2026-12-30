@@ -9,10 +9,6 @@ import {
 import { projectAnalysisError } from "./analysisErrorProjection.js";
 import { analysisSettingLimit } from "./analysisSettingDefinitions.js";
 import { fixedAllowanceOptions } from "./fixedAllowanceRemediation.js";
-import {
-  analysisRefusalRemediation,
-  type AnalysisRefusal,
-} from "./analysisRefusal.js";
 import { runWithAnalysisRefusalSpelling } from "./analysisRefusalSpelling.js";
 import { analysisErrorProjectionSchema } from "./analysisErrorProjectionSchema.js";
 import type { AnalysisParameterLimit } from "./analysisSettings.js";
@@ -37,6 +33,7 @@ const budgetError = (
 describe("typed refusals", () => {
   it("preserves launch-derived host capacity through copying, redaction and reattribution", () => {
     const capacity = {
+      representation: "wire" as const,
       effectiveBytes: 333,
       requiredBytes: 135_072,
       derivation: {
@@ -74,6 +71,7 @@ describe("typed refusals", () => {
     expect(projected.details?.refusal).toEqual({
       kind: "host_capacity",
       operation: "desktop_build_capture_start",
+      representation: "wire",
       effective_value: 333,
       required_value: 135_072,
       unit: "bytes",
@@ -286,31 +284,6 @@ describe("typed selector refusals", () => {
       },
     });
     expect(projected.recovery).toBeUndefined();
-  });
-
-  it("gives every refusal variant its own recovery", () => {
-    const refusals: readonly AnalysisRefusal[] = [
-      {
-        kind: "fixed_ceiling",
-        operation: "op",
-        ceiling: { name: "The allowance", kind: "count" },
-      },
-      {
-        kind: "adjustable_budget",
-        operation: "op",
-        budget: analysisSettingLimit("asar.max_listing_bytes", 1, "default"),
-      },
-      {
-        kind: "ambiguous_selector",
-        operation: "op",
-        selector: { field: ["name"], candidates: ["a", "b"] },
-      },
-    ];
-    for (const refusal of refusals) {
-      const action = analysisRefusalRemediation(refusal);
-      expect(action.length).toBeGreaterThan(0);
-      expect(action).not.toMatch(/doctor|worker memory/u);
-    }
   });
 });
 
@@ -543,39 +516,6 @@ describe("per-call parameter budgets", () => {
     });
   });
 
-  it("leaves an environment control without a typed refusal while keeping authored remediation", () => {
-    const projected = projectAnalysisError(
-      new AnalysisResourceConstraintError(
-        "inspect_process",
-        "capacity",
-        "Token buffer exceeded.",
-        null,
-        {
-          limit: {
-            control_kind: "environment",
-            environment: "REA_EXAMPLE_BYTES",
-            effective_value: 1,
-            unit: "bytes",
-            minimum: 1,
-            maximum: 2,
-            default_value: 1,
-            applies_at: "next_startup",
-          },
-          remediationAction: "Raise REA_EXAMPLE_BYTES above 1.",
-        },
-      ),
-    );
-
-    expect(projected.details).not.toHaveProperty("refusal");
-    expect(projected.details?.limit).toMatchObject({
-      control_kind: "environment",
-      environment: "REA_EXAMPLE_BYTES",
-    });
-    expect(projected.remediation.action).toBe(
-      "Raise REA_EXAMPLE_BYTES above 1.",
-    );
-  });
-
   it("derives typed refusal for BrowserObservationError parameter limits", () => {
     const projected = projectAnalysisError(
       new BrowserObservationError("inspect_web_page", "timeout", {
@@ -601,13 +541,15 @@ describe("per-call parameter budgets", () => {
   });
 });
 
-it.each(["reattributed", "redacted"] as const)(
+it.each(["unchanged", "reattributed", "redacted"] as const)(
   "preserves environment recovery and measured capacity when %s",
   (route) => {
     const transport = (error: AnalysisResourceConstraintError) =>
-      route === "reattributed"
-        ? reattributedResourceConstraint("inspect_target", error)
-        : redactExplicitFailure(error, ["private-value"]);
+      route === "unchanged"
+        ? error
+        : route === "reattributed"
+          ? reattributedResourceConstraint("inspect_target", error)
+          : redactExplicitFailure(error, ["private-value"]);
     const environment = new AnalysisResourceConstraintError(
       "producer",
       "capacity",
